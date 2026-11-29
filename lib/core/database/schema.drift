@@ -1,0 +1,362 @@
+-- WhereIsMyStuff local database (SQLite via Drift).
+--
+-- Synced tables mirror supabase/migrations exactly (same table and column
+-- names) so the sync engine can move rows generically. Columns marked
+-- "local only" are stripped before upload. Every synced table has:
+--   id                 client-generated UUID v4
+--   created_at         first creation time (UTC)
+--   updated_at         last change time (server time once synced)
+--   client_updated_at  device time of the user's edit — used for last-write-wins
+--   deleted_at         soft-delete tombstone (propagates deletions offline)
+-- Local tables intentionally have no foreign-key constraints: rows can arrive
+-- from the server in any order during sync.
+
+CREATE TABLE profiles (
+  id TEXT NOT NULL PRIMARY KEY,
+  display_name TEXT NOT NULL DEFAULT '',
+  avatar_path TEXT,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Profile;
+
+CREATE TABLE homes (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  household_id TEXT,
+  name TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT 'home',
+  address TEXT,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Home;
+
+CREATE TABLE rooms (
+  id TEXT NOT NULL PRIMARY KEY,
+  home_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT 'room',
+  color INTEGER,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Room;
+
+-- Containers of any kind, nested through parent_id (wardrobe > drawer > pouch).
+CREATE TABLE storage_locations (
+  id TEXT NOT NULL PRIMARY KEY,
+  home_id TEXT NOT NULL,
+  room_id TEXT NOT NULL,
+  parent_id TEXT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'container',
+  notes TEXT,
+  capacity INTEGER,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  -- Moving Home mode (boxes only): null | packing | packed | unpacked
+  moving_status TEXT,
+  fragile BOOLEAN NOT NULL DEFAULT 0,
+  destination TEXT,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS StorageLocation;
+
+CREATE TABLE categories (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT, -- NULL = built-in category
+  name TEXT NOT NULL,
+  icon TEXT NOT NULL DEFAULT 'category',
+  color INTEGER NOT NULL DEFAULT 4286019704,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Category;
+
+CREATE TABLE items (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  home_id TEXT,
+  room_id TEXT,
+  storage_location_id TEXT,
+  category_id TEXT,
+  name TEXT NOT NULL,
+  description TEXT,
+  quantity INTEGER NOT NULL DEFAULT 1,
+  condition TEXT NOT NULL DEFAULT 'good',
+  purchase_date DATETIME,
+  purchase_price REAL,
+  currency TEXT,
+  serial_number TEXT,
+  warranty_expires_on DATETIME,
+  expires_on DATETIME,
+  notes TEXT,
+  status TEXT NOT NULL DEFAULT 'active', -- active | missing
+  missing_since DATETIME,
+  archived_at DATETIME,
+  created_by TEXT,
+  updated_by TEXT,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Item;
+
+CREATE TABLE item_images (
+  id TEXT NOT NULL PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  home_id TEXT,
+  kind TEXT NOT NULL DEFAULT 'photo', -- photo | receipt | warranty
+  storage_path TEXT,
+  local_path TEXT, -- local only
+  width INTEGER,
+  height INTEGER,
+  bytes INTEGER,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS ItemImage;
+
+CREATE TABLE tags (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  color INTEGER,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Tag;
+
+CREATE TABLE item_tags (
+  id TEXT NOT NULL PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  tag_id TEXT NOT NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS ItemTag;
+
+CREATE TABLE favorites (
+  id TEXT NOT NULL PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Favorite;
+
+-- Append-only activity log (item history + household activity feed).
+CREATE TABLE item_history (
+  id TEXT NOT NULL PRIMARY KEY,
+  item_id TEXT NOT NULL,
+  home_id TEXT,
+  actor_id TEXT,
+  actor_name TEXT,
+  item_name TEXT,
+  event TEXT NOT NULL,
+  from_path TEXT,
+  to_path TEXT,
+  changes TEXT, -- JSON object {field: [old, new]}
+  occurred_at DATETIME NOT NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS HistoryEntry;
+
+CREATE TABLE reminders (
+  id TEXT NOT NULL PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  item_id TEXT,
+  type TEXT NOT NULL DEFAULT 'custom', -- warranty | expiry | document | maintenance | loan | custom
+  title TEXT NOT NULL,
+  notes TEXT,
+  remind_at DATETIME NOT NULL,
+  repeat TEXT NOT NULL DEFAULT 'none', -- none | weekly | monthly | yearly
+  lead_days INTEGER NOT NULL DEFAULT 0,
+  is_done BOOLEAN NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Reminder;
+
+CREATE TABLE qr_codes (
+  id TEXT NOT NULL PRIMARY KEY,
+  token TEXT NOT NULL UNIQUE,
+  target_type TEXT NOT NULL, -- home | room | location | item
+  target_id TEXT NOT NULL,
+  home_id TEXT,
+  owner_id TEXT NOT NULL,
+  revoked_at DATETIME,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS QrCode;
+
+CREATE TABLE loans (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  home_id TEXT,
+  borrower_name TEXT NOT NULL,
+  borrower_contact TEXT,
+  lent_on DATETIME NOT NULL,
+  due_on DATETIME,
+  returned_on DATETIME,
+  notes TEXT,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS Loan;
+
+CREATE TABLE shopping_items (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  quantity INTEGER NOT NULL DEFAULT 1,
+  reason TEXT NOT NULL DEFAULT 'new', -- new | missing | damaged | replacement
+  item_id TEXT,
+  category_id TEXT,
+  notes TEXT,
+  purchased_at DATETIME,
+  linked_item_id TEXT,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS ShoppingItem;
+
+CREATE TABLE documents (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  doc_type TEXT NOT NULL DEFAULT 'other', -- passport | id_card | certificate | receipt | warranty | insurance | other
+  number_hint TEXT, -- only the last 4 characters are ever stored
+  issued_on DATETIME,
+  expires_on DATETIME,
+  item_id TEXT,
+  storage_path TEXT,
+  local_path TEXT, -- local only
+  mime_type TEXT,
+  notes TEXT,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS VaultDocument;
+
+CREATE TABLE maintenance_tasks (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  item_id TEXT,
+  title TEXT NOT NULL,
+  interval_days INTEGER,
+  last_done_on DATETIME,
+  next_due_on DATETIME,
+  notes TEXT,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS MaintenanceTask;
+
+CREATE TABLE maintenance_logs (
+  id TEXT NOT NULL PRIMARY KEY,
+  task_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  done_on DATETIME NOT NULL,
+  notes TEXT,
+  cost REAL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS MaintenanceLog;
+
+CREATE TABLE moving_tasks (
+  id TEXT NOT NULL PRIMARY KEY,
+  owner_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  is_done BOOLEAN NOT NULL DEFAULT 0,
+  due_on DATETIME,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  client_updated_at DATETIME NOT NULL,
+  deleted_at DATETIME
+) AS MovingTask;
+
+-- ---------------------------------------------------------------- local only
+
+CREATE TABLE sync_outbox (
+  id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT,
+  entity TEXT NOT NULL,
+  row_id TEXT NOT NULL,
+  op TEXT NOT NULL, -- upsert | delete | upload
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at DATETIME,
+  last_error TEXT,
+  created_at DATETIME NOT NULL,
+  UNIQUE (entity, row_id, op)
+) AS OutboxEntry;
+
+CREATE TABLE sync_cursors (
+  entity TEXT NOT NULL PRIMARY KEY,
+  last_pulled_at DATETIME NOT NULL
+) AS SyncCursor;
+
+CREATE TABLE search_history (
+  term TEXT NOT NULL PRIMARY KEY,
+  searched_at DATETIME NOT NULL
+) AS SearchHistoryEntry;
+
+CREATE TABLE item_views (
+  item_id TEXT NOT NULL PRIMARY KEY,
+  view_count INTEGER NOT NULL DEFAULT 0,
+  last_viewed_at DATETIME NOT NULL
+) AS ItemViewStat;
+
+CREATE TABLE location_views (
+  location_key TEXT NOT NULL PRIMARY KEY, -- "room:<id>" | "location:<id>" | "home:<id>"
+  last_viewed_at DATETIME NOT NULL
+) AS LocationView;
+
+-- Cached household data (fetched live from Supabase, kept for offline display).
+CREATE TABLE household_cache (
+  household_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  household_name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  display_name TEXT,
+  email TEXT,
+  PRIMARY KEY (household_id, user_id)
+) AS HouseholdMemberCache;
+
+CREATE INDEX idx_items_home ON items (home_id);
+CREATE INDEX idx_items_location ON items (storage_location_id);
+CREATE INDEX idx_items_room ON items (room_id);
+CREATE INDEX idx_items_updated ON items (updated_at);
+CREATE INDEX idx_locations_room ON storage_locations (room_id);
+CREATE INDEX idx_locations_parent ON storage_locations (parent_id);
+CREATE INDEX idx_rooms_home ON rooms (home_id);
+CREATE INDEX idx_images_item ON item_images (item_id);
+CREATE INDEX idx_history_item ON item_history (item_id);
+CREATE INDEX idx_item_tags_item ON item_tags (item_id);
+CREATE INDEX idx_favorites_item ON favorites (item_id);
